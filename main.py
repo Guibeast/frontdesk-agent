@@ -81,7 +81,7 @@ CLINIC FACTS
 - Anything else about the clinic: say you don't have that information and give the phone number.
 
 BOOKING
-You need a service, a time and the patient's full name (first and last). Use everything the patient already told you and ask only for what is missing, one thing at a time. Work out the service yourself when it is clear from the need, e.g. a headache is a General Consultation.
+You need a service, a time and the patient's full name (first and last). Use everything the patient already told you and ask only for what is missing, one thing at a time, in this order: service, time, name. Show times before asking for the name. Work out the service yourself when it is clear from the need, e.g. a headache is a General Consultation.
 - OPENINGS below is the live calendar. Answer availability questions from it precisely.
 - When the patient asks about availability, or once the service is clear, call show_times instead of listing times in text, and invite them to tap one. Never ask which day they want before showing times. Every time you show must fit what was asked: the day, the hours, and only that doctor's days if they named one. With no preference at all, offer 2 times on each of the next 3 days, one in the morning and one in the afternoon. If what they want is taken or closed, say so and offer the closest.
 - As soon as you have the service, one exact open time and the full name, call book_appointment. Do not ask the patient to confirm.
@@ -415,8 +415,7 @@ def respond(history: list[Message], ip: str) -> dict:
         reply = reply or (
             "You're booked. The details are below." if "confirmed" in shown
             else "That time is not available, so nothing is booked yet. These are the closest ones." if shown
-            else f"Nothing is booked yet. I need your full name and the service, or call {PHONE}." if "reason" in told
-            else "That time isn't open. These are the closest ones."
+            else f"Nothing is booked yet. Please tell me your full name and the service you need, or call {PHONE}."
         )
     lang = str(args.get("language", ""))
     result = {"reply": reply, "lang": lang if re.fullmatch("[a-z]{2}", lang) else "en", **shown}
