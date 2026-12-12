@@ -37,9 +37,10 @@ def tool(name, **args):
 
 
 def model(monkeypatch, message, followup="ok"):
-    """First turn returns `message`; the turn after a tool, which runs without tools, returns `followup`."""
-    monkeypatch.setattr(main, "ask_model", lambda _, tool_choice="auto":
-                        message if tool_choice == "auto" else followup and NS(content=followup, tool_calls=None))
+    """First turn returns `message`, the turn after a tool returns `followup` (text, tool call or None)."""
+    second = NS(content=followup, tool_calls=None) if isinstance(followup, str) else followup
+    monkeypatch.setattr(main, "ask_model", lambda messages, tool_choice="auto":
+                        second if messages[-1]["role"] == "tool" else message)
 
 
 def say(client, text, ip="1.1.1.1"):
@@ -128,6 +129,25 @@ def test_unavailable_time_gets_the_closest_and_a_new_sentence(client, monkeypatc
     assert r["reply"] == "That one is taken" and r["slots"]
 
 
+def test_lost_race_lets_the_model_pick_new_times_but_not_book(client, monkeypatch):
+    a, b = [s.isoformat(timespec="minutes") for s in main.calendar(main.clinic_now())[:2]]
+    model(monkeypatch, book(a))
+    say(client, "Maria Santos")
+    model(monkeypatch, book(a), followup=show(b, message="Taken, how about this?"))
+    r = say(client, "Maria Santos", ip="4.4.4.4").json()
+    assert r["reply"] == "Taken, how about this?" and [s["start"] for s in r["slots"]] == [b]
+    model(monkeypatch, book(a), followup=book(b))
+    assert "confirmed" not in say(client, "Maria Santos", ip="4.4.4.4").json()
+    assert len(rows()) == 1
+
+
+def test_empty_message_goes_to_the_next_model(monkeypatch):
+    replies = iter([None, "hi"])
+    monkeypatch.setattr(main.llm.chat.completions, "create", lambda **_: NS(
+        choices=[NS(message=NS(content=next(replies), tool_calls=None))], usage=NS(total_tokens=1)))
+    assert main.ask_model([]).content == "hi"
+
+
 def test_outcome_is_told_even_if_the_model_dies_after_the_tool(client, monkeypatch):
     start = first_slot()
     model(monkeypatch, book(start), followup=None)
@@ -191,11 +211,11 @@ def test_waits_for_a_short_quota_reset_only(monkeypatch, wait, calls):
             request = httpx.Request("POST", "https://api.groq.com")
             raise main.groq.RateLimitError("429", body=None, response=httpx.Response(
                 429, headers={"retry-after": wait}, request=request))
-        return NS(choices=[NS(message="hi")], usage=NS(total_tokens=1))
+        return NS(choices=[NS(message=NS(content="hi", tool_calls=None))], usage=NS(total_tokens=1))
 
     monkeypatch.setattr(main.llm.chat.completions, "create", create)
     monkeypatch.setattr(main.time, "sleep", slept.append)
-    assert main.ask_model([]) == ("hi" if calls == 4 else None)
+    assert bool(main.ask_model([])) == (calls == 4)
     assert len(seen) == calls and slept == ([2.0] if calls == 4 else [])
 
 

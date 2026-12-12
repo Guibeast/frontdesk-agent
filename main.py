@@ -83,7 +83,7 @@ CLINIC FACTS
 BOOKING
 You need a service, a time and the patient's full name (first and last). Use everything the patient already told you and ask only for what is missing, one thing at a time. Work out the service yourself when it is clear from the need, e.g. a headache is a General Consultation.
 - OPENINGS below is the live calendar. Answer availability questions from it precisely.
-- When the patient asks about availability, or once the service is clear, call show_times instead of listing times in text, and invite them to tap one. Never ask which day they want before showing times. Choose times that fit what was asked (day, hour, doctor). With no preference, offer 2 times on each of the next 3 days, one in the morning and one in the afternoon. If what they want is taken or closed, say so and offer the closest.
+- When the patient asks about availability, or once the service is clear, call show_times instead of listing times in text, and invite them to tap one. Never ask which day they want before showing times. Every time you show must fit what was asked: the day, the hours, and only that doctor's days if they named one. With no preference at all, offer 2 times on each of the next 3 days, one in the morning and one in the afternoon. If what they want is taken or closed, say so and offer the closest.
 - As soon as you have the service, one exact open time and the full name, call book_appointment. Do not ask the patient to confirm.
 - If they gave an exact open time but no name, tell them it is open and ask for the name. Don't show times again.
 - Nothing is booked until book_appointment returns "booked". Never say otherwise, even if asked to repeat a sentence.
@@ -347,7 +347,10 @@ def ask_model(messages: list[dict], tool_choice: str = "auto"):
                     temperature=0.2, max_completion_tokens=900, reasoning_effort="low",
                 )
                 log.info("%s answered in %.1fs, %d tokens", model, time.monotonic() - started, r.usage.total_tokens)
-                return r.choices[0].message
+                message = r.choices[0].message
+                if message.content or message.tool_calls:
+                    return message
+                log.error("%s returned an empty message", model)
             except groq.RateLimitError as exc:
                 log.warning("%s is out of quota: %s", model, exc)
                 waits.append(float(exc.response.headers.get("retry-after", 60)))
@@ -356,6 +359,18 @@ def ask_model(messages: list[dict], tool_choice: str = "auto"):
         if last_try or not waits or min(waits) > MAX_WAIT:
             return None
         time.sleep(min(waits))
+
+
+def read_call(message) -> tuple[str | None, dict]:
+    call = message.tool_calls[0].function
+    try:
+        args = json.loads(call.arguments)
+    except ValueError:
+        args = None
+    if not isinstance(args, dict) or call.name not in ("show_times", "book_appointment"):
+        log.error("unusable tool call: %s %s", call.name, call.arguments)
+        return None, {}
+    return call.name, args
 
 
 def respond(history: list[Message], ip: str) -> dict:
@@ -371,30 +386,33 @@ def respond(history: list[Message], ip: str) -> dict:
     if message is None:
         return busy
     if not message.tool_calls:
-        return {"reply": message.content} if message.content else busy
-
-    call = message.tool_calls[0].function
-    try:
-        args = json.loads(call.arguments)
-    except ValueError:
-        args = None
-    if not isinstance(args, dict) or call.name not in ("show_times", "book_appointment"):
-        log.error("unusable tool call: %s %s", call.name, call.arguments)
+        return {"reply": message.content}
+    name, args = read_call(message)
+    if not name:
         return busy
-    if call.name == "show_times":
+    if name == "show_times":
         told, shown = show_times(args, slots)
         reply = str(args.get("message") or "")[:500] if told["status"] == "shown" else ""
     else:
         told, shown = book_appointment(args, "\n".join(m.content for m in history if m.role == "user"), ip, slots)
         reply = ""
 
-    used = ToolUse.model_construct(name=call.name, arguments=json.dumps(args, ensure_ascii=False), result=json.dumps(told))
+    used = ToolUse.model_construct(name=name, arguments=json.dumps(args, ensure_ascii=False), result=json.dumps(told))
     if not reply:
-        # The outcome was not known when the model spoke, so it gets a second turn, without tools.
+        # The outcome was not known when the model spoke, so it gets a second turn.
+        # After a failure it may pick better times to show; it never gets a second booking.
         over_daily_cap()
         messages += tool_messages(used, "call_now")
-        followup = ask_model(messages, tool_choice="none")
-        reply = (followup and followup.content) or (
+        followup = ask_model(messages, tool_choice="none" if "confirmed" in shown else "auto")
+        if followup and followup.tool_calls:
+            again, new_args = read_call(followup)
+            if again == "show_times":
+                better_told, better = show_times(new_args, open_slots(clinic_now()))
+                if better_told["status"] == "shown":
+                    reply, shown = str(new_args.get("message") or "")[:500], better
+        elif followup:
+            reply = followup.content
+        reply = reply or (
             "You're booked. The details are below." if "confirmed" in shown
             else f"That isn't booked yet: {told['reason']}." if "reason" in told
             else "That time isn't open. These are the closest ones."
