@@ -1,0 +1,11 @@
+# The app pings itself while it is awake. This wakes it up once the night is over.
+name: wake
+on:
+  schedule:
+    - cron: "5,35 12 * * *"
+  workflow_dispatch:
+jobs:
+  wake:
+    runs-on: ubuntu-latest
+    steps:
+      - run: curl --fail --silent --show-error --retry 5 --retry-all-errors --max-time 90 "${{ vars.APP_URL }}/health"

@@ -1,0 +1,7 @@
+fastapi==0.168.0
+uvicorn==0.56.0
+groq==1.7.0
+httpx==0.29.0
+psycopg[binary,pool]==3.3.10
+python-dotenv==1.2.4
+tzdata==2026.6

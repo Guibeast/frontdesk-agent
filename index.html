@@ -1,0 +1,306 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Greenfield Health Clinic: book an appointment</title>
+  <meta name="description" content="Demo of an AI receptionist that answers questions and books real appointment slots.">
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%230f766e'/><path d='M16 8v16M8 16h16' stroke='white' stroke-width='4' stroke-linecap='round'/></svg>">
+  <style>
+    :root {
+      --primary: #0f766e;
+      --primary-dark: #134e4a;
+      --bg: #eef2f7;
+      --text: #0f172a;
+      --muted: #566377;
+      --border: #e2e8f0;
+      --soft: #f8fafc;
+      --green-bg: #f0fdf4;
+      --green-line: #86efac;
+      --green-text: #166534;
+    }
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', sans-serif;
+      color: var(--text);
+      background: var(--bg);
+      height: 100dvh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+    }
+    button, input { font: inherit; color: inherit; }
+    :focus-visible { outline: 3px solid #5eead4; outline-offset: 2px; }
+
+    .app {
+      width: 100%;
+      max-width: 760px;
+      height: 100%;
+      max-height: 860px;
+      display: flex;
+      flex-direction: column;
+      background: #fff;
+      border-radius: 20px;
+      box-shadow: 0 8px 32px rgba(15, 23, 42, .10);
+      overflow: hidden;
+    }
+
+    header {
+      background: var(--primary-dark);
+      color: #fff;
+      padding: 16px 22px;
+      display: flex;
+      align-items: center;
+      gap: 14px;
+    }
+    header svg { flex-shrink: 0; }
+    header h1 { font-size: 16px; font-weight: 700; }
+    header p { font-size: 13px; color: #cbe5e1; margin-top: 2px; }
+    header span { white-space: nowrap; }
+
+    .notice {
+      background: #fffbeb;
+      border-bottom: 1px solid #fde68a;
+      color: #78350f;
+      font-size: 12.5px;
+      line-height: 1.45;
+      padding: 8px 22px;
+    }
+
+    .messages {
+      flex: 1;
+      overflow-y: auto;
+      padding: 22px 20px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+    .row { display: flex; align-items: flex-start; gap: 10px; scroll-margin: 18px; animation: appear .25s ease; }
+    .row.user { justify-content: flex-end; }
+    @keyframes appear { from { opacity: 0; transform: translateY(8px); } }
+
+    .avatar {
+      width: 32px; height: 32px;
+      border-radius: 50%;
+      background: var(--primary);
+      color: #fff;
+      font-size: 14px; font-weight: 700;
+      display: grid; place-items: center;
+      flex-shrink: 0;
+    }
+    .col { display: flex; flex-direction: column; gap: 8px; max-width: min(80%, 480px); min-width: 0; }
+    .bubble {
+      padding: 11px 15px;
+      border-radius: 16px;
+      font-size: 15px;
+      line-height: 1.5;
+      overflow-wrap: anywhere;
+      white-space: pre-wrap;
+    }
+    .assistant .bubble { background: var(--soft); border: 1px solid var(--border); border-bottom-left-radius: 4px; }
+    .user .bubble { background: var(--primary); color: #fff; border-bottom-right-radius: 4px; }
+
+    .typing { display: flex; gap: 5px; padding: 15px 17px; }
+    .typing i { width: 7px; height: 7px; border-radius: 50%; background: #94a3b8; animation: bounce 1.2s infinite; }
+    .typing i:nth-child(2) { animation-delay: .18s; }
+    .typing i:nth-child(3) { animation-delay: .36s; }
+    @keyframes bounce { 0%, 60%, 100% { transform: none; opacity: .4; } 30% { transform: translateY(-5px); opacity: 1; } }
+
+    .chips, .times { display: flex; flex-wrap: wrap; gap: 8px; }
+    .chip, .time {
+      min-height: 40px;
+      padding: 8px 14px;
+      border-radius: 10px;
+      border: 1.5px solid var(--green-line);
+      background: var(--green-bg);
+      color: var(--primary-dark);
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .chip:hover:enabled, .time:hover:enabled { background: var(--primary); border-color: var(--primary); color: #fff; }
+    .chip:disabled, .time:disabled { background: #f1f5f9; border-color: var(--border); color: #64748b; cursor: default; }
+    .time.chosen:disabled { background: var(--primary); border-color: var(--primary); color: #fff; }
+
+    .day { border: 1px solid var(--border); border-radius: 14px; overflow: hidden; }
+    .day h2 {
+      display: flex; justify-content: space-between; gap: 12px;
+      background: var(--soft);
+      border-bottom: 1px solid var(--border);
+      padding: 9px 14px;
+      font-size: 14px;
+    }
+    .day h2 span { font-weight: 500; color: var(--muted); }
+    .times { padding: 12px; }
+
+    .confirm { background: var(--green-bg); border: 1.5px solid var(--green-line); border-radius: 14px; padding: 14px 18px; color: var(--green-text); }
+    .confirm h2 { font-size: 15px; margin-bottom: 8px; }
+    .confirm dl { display: grid; grid-template-columns: auto 1fr; gap: 6px 16px; font-size: 14px; }
+    .confirm dd { font-weight: 600; }
+    .confirm p { margin-top: 10px; font-size: 12.5px; }
+
+    form { display: flex; gap: 10px; padding: 14px 18px; border-top: 1px solid var(--border); }
+    form input {
+      flex: 1; min-width: 0;
+      border: 1.5px solid #94a3b8;
+      border-radius: 22px;
+      padding: 10px 18px;
+      font-size: 16px; /* below 16px iOS zooms the page on focus */
+    }
+    form button {
+      width: 46px; height: 46px;
+      border: 0; border-radius: 50%;
+      background: var(--primary);
+      display: grid; place-items: center;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+    form button:disabled { background: #94a3b8; cursor: default; }
+
+    @media (max-width: 560px) {
+      body { padding: 0; }
+      .app { border-radius: 0; max-height: none; }
+      .messages { padding: 16px 12px; }
+      .avatar { display: none; }
+      .col { max-width: 90%; }
+    }
+    @media (prefers-reduced-motion: reduce) { * { animation: none !important; } }
+  </style>
+</head>
+<body>
+<main class="app">
+  <header>
+    <svg width="38" height="38" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="9" fill="#0f766e"/><path d="M16 9v14M9 16h14" stroke="#fff" stroke-width="3.5" stroke-linecap="round"/></svg>
+    <div>
+      <h1>Greenfield Health Clinic</h1>
+      <p>Mon to Fri, 8 AM to 5 PM · 1247 Maple Ave · <span>(555) 204-8800</span></p>
+    </div>
+  </header>
+  <p class="notice"><strong>Demo.</strong> The clinic is fictional, the booking is real: the slot is saved and nobody else can take it. Please don't share health details.</p>
+  <div class="messages" id="messages" role="log" aria-live="polite"></div>
+  <form id="form">
+    <input id="input" maxlength="500" placeholder="Type a message" aria-label="Message" autocomplete="off" enterkeyhint="send">
+    <button id="send" aria-label="Send">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 2 11 13M22 2l-7 20-4-9-9-4z"/></svg>
+    </button>
+  </form>
+</main>
+
+<script>
+  const $ = id => document.getElementById(id);
+  const box = $('messages'), input = $('input'), send = $('send');
+  const history = [];
+  let busy = false;
+
+  function el(tag, cls, text) {
+    const e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text) e.textContent = text;
+    return e;
+  }
+
+  function addRow(role, text) {
+    const row = el('div', 'row ' + role), col = el('div', 'col');
+    if (role === 'assistant') {
+      const a = el('div', 'avatar', 'A');
+      a.setAttribute('aria-hidden', 'true');
+      row.append(a);
+    }
+    col.append(el('div', 'bubble', text));
+    row.append(col);
+    box.append(row);
+    box.scrollTop = box.scrollHeight;
+    return col;
+  }
+
+  function showTyping() {
+    const col = addRow('assistant', '');
+    col.firstChild.classList.add('typing');
+    col.firstChild.append(el('i'), el('i'), el('i'));
+    return col.parentNode;
+  }
+
+  function freeze() {
+    box.querySelectorAll('button:enabled').forEach(b => b.disabled = true);
+  }
+
+  function renderSlots(slots, col) {
+    let day, times;
+    for (const s of slots) {
+      if (day !== s.date) {
+        day = s.date;
+        const card = el('section', 'day'), title = el('h2', '', s.date);
+        title.append(el('span', '', s.doctor));
+        times = el('div', 'times');
+        card.append(title, times);
+        col.append(card);
+      }
+      const b = el('button', 'time', s.time);
+      b.setAttribute('aria-label', `${s.date} at ${s.time}`);
+      b.onclick = () => {
+        if (busy) return;
+        b.classList.add('chosen');
+        const text = `I'd like ${s.date} at ${s.time}`;
+        ask(`${text}.`, `${text} (${s.start}).`);
+      };
+      times.append(b);
+    }
+  }
+
+  function renderConfirmation(c, col) {
+    const card = el('section', 'confirm'), list = el('dl');
+    card.append(el('h2', '', `Appointment #${c.id} confirmed`));
+    for (const [k, v] of [['Patient', c.patient], ['Service', c.service], ['Date', c.date], ['Time', c.time], ['Doctor', c.doctor]])
+      list.append(el('dt', '', k), el('dd', '', v));
+    card.append(list, el('p', '', 'Saved to the clinic calendar. This demo does not send emails.'));
+    col.append(card);
+  }
+
+  async function ask(shown, sent = shown) {
+    if (busy || !shown.trim()) return;
+    busy = send.disabled = true;
+    freeze();
+    history.push({ role: 'user', content: sent });
+    addRow('user', shown);
+    input.value = '';
+    const typing = showTyping();
+    let data;
+    try {
+      const res = await fetch('/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ messages: history.slice(-40) }),
+      });
+      data = await res.json();
+      if (!data.reply) throw new Error('HTTP ' + res.status);
+      history.push({ role: 'assistant', content: data.reply.slice(0, 1000), tool: data.tool });
+    } catch (e) {
+      console.error(e);
+      history.pop();
+      data = { reply: 'Something went wrong on our side. Please send that again.' };
+    }
+    typing.remove();
+    const col = addRow('assistant', data.reply);
+    if (data.slots) renderSlots(data.slots, col);
+    if (data.confirmed) renderConfirmation(data.confirmed, col);
+    // Long calendars: keep the start of the answer in view instead of its end.
+    col.parentNode.scrollIntoView({ block: col.offsetHeight > box.clientHeight ? 'start' : 'end' });
+    busy = send.disabled = false;
+    if (matchMedia('(hover: hover)').matches) input.focus(); // on phones this would pop the keyboard over the calendar
+  }
+
+  $('form').onsubmit = e => { e.preventDefault(); ask(input.value); };
+
+  const hello = "Hi, I'm Aria, the AI receptionist here. I can answer questions about the clinic and book your visit. What do you need?";
+  history.push({ role: 'assistant', content: hello });
+  const chips = el('div', 'chips');
+  for (const t of ['I need an annual physical', 'What services do you offer?', 'Any openings this week?']) {
+    const b = el('button', 'chip', t);
+    b.onclick = () => ask(t);
+    chips.append(b);
+  }
+  addRow('assistant', hello).append(chips);
+</script>
+</body>
+</html>
