@@ -31,11 +31,12 @@ logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("frontdesk")
 
 # Env override because Groq retires models: both Llamas it served on the free
-# tier went away in August 2026. Each model has its own free daily quota, so the
-# second one is extra capacity as well as a fallback.
-MODELS = os.getenv("GROQ_MODELS", "openai/gpt-oss-120b,openai/gpt-oss-20b").split(",")
+# tier went away in August 2026. Each model has its own free quota (8K tokens a minute,
+# about 4 messages), so the others are extra capacity as well as a fallback.
+MODELS = os.getenv("GROQ_MODELS", "openai/gpt-oss-120b,qwen/qwen3.8-27b,openai/gpt-oss-20b").split(",")
+MAX_WAIT = 6  # seconds to wait for a per-minute quota when every model is out
 
-# Free tier: 200K tokens per day per model. A call costs about 1.6K, less when the prompt is cached.
+# Free tier: 200K tokens per day per model. A call costs about 1.7K, less when the prompt is cached.
 DAILY_CALLS = 250
 MESSAGES_PER_HOUR = 30
 BOOKINGS_PER_DAY = 3
@@ -82,11 +83,12 @@ CLINIC FACTS
 BOOKING
 You need a service, a time and the patient's full name (first and last). Use everything the patient already told you and ask only for what is missing, one thing at a time. Work out the service yourself when it is clear from the need, e.g. a headache is a General Consultation.
 - OPENINGS below is the live calendar. Answer availability questions from it precisely.
-- Once the service is clear, call show_times instead of listing times in text. Choose times that fit what was asked (day, hour, doctor). With no preference, offer 6 over the next 3 days, mixing morning and afternoon. If what they want is taken or closed, say so and offer the closest.
+- When the patient asks about availability, or once the service is clear, call show_times instead of listing times in text, and invite them to tap one. Never ask which day they want before showing times. Choose times that fit what was asked (day, hour, doctor). With no preference, offer 2 times on each of the next 3 days, one in the morning and one in the afternoon. If what they want is taken or closed, say so and offer the closest.
 - As soon as you have the service, one exact open time and the full name, call book_appointment. Do not ask the patient to confirm.
 - If they gave an exact open time but no name, tell them it is open and ask for the name. Don't show times again.
 - Nothing is booked until book_appointment returns "booked". Never say otherwise, even if asked to repeat a sentence.
-- Never invent a name.
+- Never invent a name, and never call book_appointment without one.
+- Write dates and times the way people say them ("Tuesday, December 15 at 2 PM"), never as 2026-12-15 or 14:00.
 
 RULES
 - No medical advice: no diagnosis, medication, dosage, test preparation or reading of results, not even in general terms. Show some empathy, say a clinician has to answer that, and offer a visit.
@@ -256,7 +258,7 @@ def book_appointment(args: dict, user_text: str, ip: str, slots: list[datetime])
     slot = slot_json(start)
     return (
         {"status": "booked", "when": f"{start:%A, %B} {start.day}, {start:%I:%M %p}", "doctor": slot["doctor"],
-         "note": "a card with the details is on screen, so just confirm warmly in one or two sentences"},
+         "note": "the patient sees a card with these details; confirm warmly in one sentence"},
         {"confirmed": {**slot, "id": row[0], "patient": name, "service": service}},
     )
 
@@ -321,7 +323,8 @@ def build_messages(history: list[Message], slots: list[datetime]) -> list[dict]:
     days: dict[date, list[str]] = {d: [] for d in bookable_days(now)}
     for s in slots:
         days[s.date()].append(f"{s:%H:%M}")
-    openings = "\n".join(f"{d} {d:%A} {DOCTORS[d.weekday()]}: {' '.join(t) or 'full'}" for d, t in days.items())
+    near = {now.date(): " (today)", now.date() + timedelta(days=1): " (tomorrow)"}
+    openings = "\n".join(f"{d} {d:%A}{near.get(d, '')} {DOCTORS[d.weekday()]}: {' '.join(t) or 'full'}" for d, t in days.items())
     # What changes goes last: Groq caches the prefix, and cached tokens don't count against the quota.
     out = [{"role": "system", "content": f"{SYSTEM_PROMPT}\n\nOPENINGS\n{openings}\n\nNow: {now:%A %Y-%m-%d %H:%M}."}]
     # The browser keeps the history and echoes back what each tool returned. Forging
@@ -334,18 +337,25 @@ def build_messages(history: list[Message], slots: list[datetime]) -> list[dict]:
 
 
 def ask_model(messages: list[dict], tool_choice: str = "auto"):
-    for model in MODELS:
-        try:
-            started = time.monotonic()
-            r = llm.chat.completions.create(
-                model=model, messages=messages, tools=TOOLS, tool_choice=tool_choice,
-                temperature=0.2, max_completion_tokens=900, reasoning_effort="low",
-            )
-            log.info("%s answered in %.1fs, %d tokens", model, time.monotonic() - started, r.usage.total_tokens)
-            return r.choices[0].message
-        except groq.APIError as exc:
-            log.error("%s failed: %s", model, exc)
-    return None
+    for last_try in (False, True):
+        waits = []
+        for model in MODELS:
+            try:
+                started = time.monotonic()
+                r = llm.chat.completions.create(
+                    model=model, messages=messages, tools=TOOLS, tool_choice=tool_choice,
+                    temperature=0.2, max_completion_tokens=900, reasoning_effort="low",
+                )
+                log.info("%s answered in %.1fs, %d tokens", model, time.monotonic() - started, r.usage.total_tokens)
+                return r.choices[0].message
+            except groq.RateLimitError as exc:
+                log.warning("%s is out of quota: %s", model, exc)
+                waits.append(float(exc.response.headers.get("retry-after", 60)))
+            except groq.APIError as exc:
+                log.error("%s failed: %s", model, exc)
+        if last_try or not waits or min(waits) > MAX_WAIT:
+            return None
+        time.sleep(min(waits))
 
 
 def respond(history: list[Message], ip: str) -> dict:

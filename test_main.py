@@ -11,6 +11,7 @@ from types import SimpleNamespace as NS
 os.environ["DATABASE_URL"] = os.getenv("TEST_DATABASE_URL", "postgresql://postgres:dev@127.0.0.1:55432/postgres")
 os.environ["GROQ_API_KEY"] = "test"
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
@@ -178,6 +179,24 @@ def test_both_models_down_is_honest(client, monkeypatch):
     monkeypatch.setattr(main.llm.chat.completions, "create", boom)
     r = say(client, "hi").json()
     assert "can't answer right now" in r["reply"] and "confirmed" not in r
+
+
+@pytest.mark.parametrize("wait,calls", [("2", 4), ("600", 3)])
+def test_waits_for_a_short_quota_reset_only(monkeypatch, wait, calls):
+    seen, slept = [], []
+
+    def create(model, **_):
+        seen.append(model)
+        if len(seen) <= len(main.MODELS):
+            request = httpx.Request("POST", "https://api.groq.com")
+            raise main.groq.RateLimitError("429", body=None, response=httpx.Response(
+                429, headers={"retry-after": wait}, request=request))
+        return NS(choices=[NS(message="hi")], usage=NS(total_tokens=1))
+
+    monkeypatch.setattr(main.llm.chat.completions, "create", create)
+    monkeypatch.setattr(main.time, "sleep", slept.append)
+    assert main.ask_model([]) == ("hi" if calls == 4 else None)
+    assert len(seen) == calls and slept == ([2.0] if calls == 4 else [])
 
 
 def test_history_rebuilds_the_tool_call():
