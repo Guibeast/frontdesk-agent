@@ -241,7 +241,7 @@ def book_appointment(args: dict, user_text: str, ip: str, slots: list[datetime])
         return {"status": "not booked", "reason": "ask which service they need"}, {}
     start = parse_start(args.get("start"))
     if start not in calendar(clinic_now()):
-        return {"status": "not booked", "reason": "not a clinic time; the closest openings are on screen"}, {"slots": closest(slots, start)}
+        return {"status": "not booked", "reason": "the clinic has no such time; tell the patient so and offer the closest openings"}, {"slots": closest(slots, start)}
     if over_limit(f"book:{ip}", BOOKINGS_PER_DAY, 86400, record=False):
         return {"status": "not booked", "reason": f"booking limit of this demo reached for today; call {PHONE}"}, {}
 
@@ -253,7 +253,7 @@ def book_appointment(args: dict, user_text: str, ip: str, slots: list[datetime])
         ).fetchone()
     if row is None:
         near = closest([s for s in open_slots(clinic_now()) if s != start], start)
-        return {"status": "not booked", "reason": "someone else just took that time; the closest openings are on screen"}, {"slots": near}
+        return {"status": "not booked", "reason": "someone else took that time a moment ago; tell the patient so and offer the closest openings"}, {"slots": near}
     over_limit(f"book:{ip}", BOOKINGS_PER_DAY, 86400)
     slot = slot_json(start)
     return (
@@ -414,7 +414,8 @@ def respond(history: list[Message], ip: str) -> dict:
             reply = followup.content
         reply = reply or (
             "You're booked. The details are below." if "confirmed" in shown
-            else f"That isn't booked yet: {told['reason']}." if "reason" in told
+            else "That time is not available, so nothing is booked yet. These are the closest ones." if shown
+            else f"Nothing is booked yet. I need your full name and the service, or call {PHONE}." if "reason" in told
             else "That time isn't open. These are the closest ones."
         )
     lang = str(args.get("language", ""))

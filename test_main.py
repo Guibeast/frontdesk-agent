@@ -154,7 +154,7 @@ def test_outcome_is_told_even_if_the_model_dies_after_the_tool(client, monkeypat
     r = say(client, "Maria Santos").json()
     assert "confirmed" in r and "booked" in r["reply"]
     r = say(client, "Maria Santos", ip="4.4.4.4").json()
-    assert "confirmed" not in r and "isn't booked" in r["reply"]
+    assert "confirmed" not in r and "nothing is booked" in r["reply"]
 
 
 @pytest.mark.parametrize("text", [
