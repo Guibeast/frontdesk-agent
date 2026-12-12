@@ -136,9 +136,7 @@
 
     .confirm { background: var(--green-bg); border: 1.5px solid var(--green-line); border-radius: 14px; padding: 14px 18px; color: var(--green-text); }
     .confirm h2 { font-size: 15px; margin-bottom: 8px; }
-    .confirm dl { display: grid; grid-template-columns: auto 1fr; gap: 6px 16px; font-size: 14px; }
-    .confirm dd { font-weight: 600; }
-    .confirm p { margin-top: 10px; font-size: 12.5px; }
+    .confirm p { font-size: 14px; line-height: 1.6; }
 
     form { display: flex; gap: 10px; padding: 14px 18px; border-top: 1px solid var(--border); }
     form input {
@@ -177,7 +175,7 @@
       <p>Mon to Fri, 8 AM to 5 PM · 1247 Maple Ave · <span>(555) 204-8800</span></p>
     </div>
   </header>
-  <p class="notice"><strong>Demo.</strong> The clinic is fictional, the booking is real: the slot is saved and nobody else can take it. Please don't share health details.</p>
+  <p class="notice"><strong>Demo.</strong> The clinic is fictional, the booking is real: the slot is saved and nobody else can take it. No emails are sent. Please don't share health details.</p>
   <div class="messages" id="messages" role="log" aria-live="polite"></div>
   <form id="form">
     <input id="input" maxlength="500" placeholder="Type a message" aria-label="Message" autocomplete="off" enterkeyhint="send">
@@ -225,35 +223,40 @@
     box.querySelectorAll('button:enabled').forEach(b => b.disabled = true);
   }
 
-  function renderSlots(slots, col) {
+  // Times come as clinic wall time without a zone, so every visitor reads the clinic's hour.
+  const fmt = (lang, options) => new Intl.DateTimeFormat([lang + '-US', 'en-US'], options);
+  const dayOf = (start, lang) => fmt(lang, { weekday: 'long', month: 'long', day: 'numeric' }).format(new Date(start));
+  const timeOf = (start, lang) => fmt(lang, { hour: 'numeric', minute: '2-digit' }).format(new Date(start));
+
+  function renderSlots(slots, lang, col) {
     let day, times;
     for (const s of slots) {
-      if (day !== s.date) {
-        day = s.date;
-        const card = el('section', 'day'), title = el('h2', '', s.date);
+      const date = dayOf(s.start, lang), time = timeOf(s.start, lang);
+      if (day !== date) {
+        day = date;
+        const card = el('section', 'day'), title = el('h2', '', date);
         title.append(el('span', '', s.doctor));
         times = el('div', 'times');
         card.append(title, times);
         col.append(card);
       }
-      const b = el('button', 'time', s.time);
-      b.setAttribute('aria-label', `${s.date} at ${s.time}`);
+      const b = el('button', 'time', time);
+      b.setAttribute('aria-label', `${date}, ${time}`);
       b.onclick = () => {
         if (busy) return;
         b.classList.add('chosen');
-        const text = `I'd like ${s.date} at ${s.time}`;
-        ask(`${text}.`, `${text} (${s.start}).`);
+        ask(`${date}, ${time}`, `${date}, ${time} (${s.start})`);
       };
       times.append(b);
     }
   }
 
-  function renderConfirmation(c, col) {
-    const card = el('section', 'confirm'), list = el('dl');
-    card.append(el('h2', '', `Appointment #${c.id} confirmed`));
-    for (const [k, v] of [['Patient', c.patient], ['Service', c.service], ['Date', c.date], ['Time', c.time], ['Doctor', c.doctor]])
-      list.append(el('dt', '', k), el('dd', '', v));
-    card.append(list, el('p', '', 'Saved to the clinic calendar. This demo does not send emails.'));
+  function renderConfirmation(c, lang, col) {
+    const card = el('section', 'confirm');
+    const title = { es: 'Cita confirmada', pt: 'Consulta confirmada' }[lang] || 'Appointment confirmed';
+    card.append(el('h2', '', `${title} · #${c.id}`));
+    for (const line of [c.patient, `${dayOf(c.start, lang)}, ${timeOf(c.start, lang)}`, `${c.service} · ${c.doctor}`])
+      card.append(el('p', '', line));
     col.append(card);
   }
 
@@ -282,8 +285,8 @@
     }
     typing.remove();
     const col = addRow('assistant', data.reply);
-    if (data.slots) renderSlots(data.slots, col);
-    if (data.confirmed) renderConfirmation(data.confirmed, col);
+    if (data.slots) renderSlots(data.slots, data.lang, col);
+    if (data.confirmed) renderConfirmation(data.confirmed, data.lang, col);
     // Long calendars: keep the start of the answer in view instead of its end.
     col.parentNode.scrollIntoView({ block: col.offsetHeight > box.clientHeight ? 'start' : 'end' });
     busy = send.disabled = false;

@@ -35,6 +35,12 @@ def tool(name, **args):
     return NS(content=None, tool_calls=[NS(function=NS(name=name, arguments=json.dumps(args)))])
 
 
+def model(monkeypatch, message, followup="ok"):
+    """First turn returns `message`; the turn after a tool, which runs without tools, returns `followup`."""
+    monkeypatch.setattr(main, "ask_model", lambda _, tool_choice="auto":
+                        message if tool_choice == "auto" else followup and NS(content=followup, tool_calls=None))
+
+
 def say(client, text, ip="1.1.1.1"):
     return client.post("/chat", json={"messages": [{"role": "user", "content": text}]}, headers={"cf-connecting-ip": ip})
 
@@ -49,7 +55,11 @@ def first_slot():
 
 
 def book(start, name="Maria Santos"):
-    return tool("book_appointment", service="Blood Work", start=start, patient_name=name)
+    return tool("book_appointment", service="Blood Work", start=start, patient_name=name, language="en")
+
+
+def show(*starts, message="Here you go"):
+    return tool("show_times", starts=list(starts), message=message, language="es")
 
 
 def test_calendar_skips_weekends_holidays_and_past():
@@ -62,17 +72,17 @@ def test_calendar_skips_weekends_holidays_and_past():
 
 def test_books_and_hides_the_slot(client, monkeypatch):
     start = first_slot()
-    monkeypatch.setattr(main, "ask_model", lambda _: book(start))
+    model(monkeypatch, book(start))
     r = say(client, "I'm Maria Santos, first one please").json()
     assert r["confirmed"]["start"] == start and r["confirmed"]["patient"] == "Maria Santos"
     assert len(rows()) == 1
-    monkeypatch.setattr(main, "ask_model", lambda _: tool("find_slots", service="Blood Work"))
+    model(monkeypatch, show(start))
     assert start not in [s["start"] for s in say(client, "openings?").json()["slots"]]
 
 
 def test_same_slot_at_the_same_time_books_once(client, monkeypatch):
     start = first_slot()
-    monkeypatch.setattr(main, "ask_model", lambda _: book(start))
+    model(monkeypatch, book(start))
     with ThreadPoolExecutor(8) as ex:
         out = list(ex.map(lambda i: say(client, "Maria Santos", ip=f"2.2.2.{i}").json(), range(8)))
     assert sum("confirmed" in r for r in out) == 1
@@ -89,33 +99,65 @@ def test_same_slot_at_the_same_time_books_once(client, monkeypatch):
     ("2026-12-15T09:00+00:00", "Maria Santos"),
 ])
 def test_rejects_bad_tool_arguments(client, monkeypatch, start, name):
-    monkeypatch.setattr(main, "ask_model", lambda _: book(start or first_slot(), name))
+    model(monkeypatch, book(start or first_slot(), name))
     r = say(client, "this is Maria Santos").json()
     assert "confirmed" not in r and r["reply"]
     assert rows() == []
 
 
 def test_name_matches_however_the_patient_typed_it(client, monkeypatch):
-    monkeypatch.setattr(main, "ask_model", lambda _: book(first_slot(), "José O'Neil-Lima"))
-    assert "confirmed" in say(client, "first name jose, last name O'Neil-Lima").json()
+    model(monkeypatch, book(first_slot(), "José O'Neil-Lima"))
+    assert "confirmed" in say(client, "first name jose, last name O\u2019Neil-Lima").json()
 
 
-def test_day_and_period_filters(client, monkeypatch):
-    day = main.bookable_days(main.clinic_now())[3].isoformat()
-    monkeypatch.setattr(main, "ask_model",
-                        lambda _: tool("find_slots", service="Blood Work", from_date=day, period="afternoon"))
-    slots = say(client, "afternoon?").json()["slots"]
-    assert slots[0]["start"] == f"{day}T13:00"
-    assert all(int(s["start"][11:13]) >= 13 for s in slots)
+def test_shows_only_open_times(client, monkeypatch):
+    a, b = [s.isoformat(timespec="minutes") for s in main.calendar(main.clinic_now())[3:5]]
+    model(monkeypatch, show(b, a, "2020-01-06T09:00", "nonsense", message="Estas dos"))
+    r = say(client, "two times").json()
+    assert [s["start"] for s in r["slots"]] == [a, b]
+    assert r["reply"] == "Estas dos" and r["lang"] == "es"
 
 
-def test_emergency_never_reaches_the_model(client, monkeypatch):
-    monkeypatch.setattr(main, "ask_model", lambda _: pytest.fail("model was called"))
-    assert "911" in say(client, "I have chest pain and can't breathe").json()["reply"]
+def test_unavailable_time_gets_the_closest_and_a_new_sentence(client, monkeypatch):
+    start = first_slot()
+    model(monkeypatch, book(start))
+    say(client, "Maria Santos")
+    model(monkeypatch, show(start, message="It is open!"), followup="That one is taken")
+    r = say(client, "that time?", ip="4.4.4.4").json()
+    assert r["reply"] == "That one is taken" and r["slots"]
+
+
+def test_outcome_is_told_even_if_the_model_dies_after_the_tool(client, monkeypatch):
+    start = first_slot()
+    model(monkeypatch, book(start), followup=None)
+    r = say(client, "Maria Santos").json()
+    assert "confirmed" in r and "booked" in r["reply"]
+    r = say(client, "Maria Santos", ip="4.4.4.4").json()
+    assert "confirmed" not in r and "isn't booked" in r["reply"]
+
+
+@pytest.mark.parametrize("text", [
+    "I have chest pain and can't breathe",
+    "i can\u2019t breathe",
+    "my chest hurts, chest is tight",
+    "me duele mucho el pecho",
+    "no puedo respirar",
+    "est\u00e1 doendo, dor no peito",
+    "n\u00e3o consigo respirar",
+    "I want to kill myself",
+])
+def test_emergency_never_reaches_the_model(client, monkeypatch, text):
+    monkeypatch.setattr(main, "ask_model", lambda *_: pytest.fail("model was called"))
+    assert "911" in say(client, text).json()["reply"]
+
+
+@pytest.mark.parametrize("text", ["I need a physical", "dolor de cabeza", "dor de cabeça", "I have a cold"])
+def test_ordinary_complaints_are_not_emergencies(text):
+    assert not main.EMERGENCY.search(main.plain(text))
 
 
 def test_limits(client, monkeypatch):
-    monkeypatch.setattr(main, "ask_model", lambda _: NS(content="Hi", tool_calls=None))
+    model(monkeypatch, NS(content="Hi", tool_calls=None))
     codes = [say(client, "hi").status_code for _ in range(main.MESSAGES_PER_HOUR + 1)]
     assert codes[-2:] == [200, 429]
     monkeypatch.setattr(main, "DAILY_CALLS", 1)
@@ -125,7 +167,7 @@ def test_limits(client, monkeypatch):
 def test_booking_limit_per_visitor(client, monkeypatch):
     starts = [s.isoformat(timespec="minutes") for s in main.calendar(main.clinic_now())[:4]]
     for start in starts:
-        monkeypatch.setattr(main, "ask_model", lambda _, s=start: book(s))
+        model(monkeypatch, book(start))
         say(client, "Maria Santos")
     assert len(rows()) == main.BOOKINGS_PER_DAY
 
@@ -139,12 +181,12 @@ def test_both_models_down_is_honest(client, monkeypatch):
 
 
 def test_history_rebuilds_the_tool_call():
-    used = main.ToolUse(name="find_slots", arguments="{}", result='{"openings_shown": []}')
+    used = main.ToolUse(name="show_times", arguments="{}", result='{"starts": []}')
     out = main.build_messages([
         main.Message(role="user", content="hi"),
         main.Message(role="assistant", content="Here are the openings", tool=used),
         main.Message(role="user", content="the first"),
-    ])
+    ], [])
     assert [m["role"] for m in out] == ["system", "user", "assistant", "tool", "assistant", "user"]
     assert out[2]["tool_calls"][0]["id"] == out[3]["tool_call_id"]
 
