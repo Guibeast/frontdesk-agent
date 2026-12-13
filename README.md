@@ -1,26 +1,30 @@
 # frontdesk-agent
 
-An AI receptionist for a (fictional) clinic. It answers questions in a chat, shows the real openings and books the visit in Postgres. Two people can ask for the same slot at the same moment: one gets it, the other gets new options.
+An AI receptionist for a (fictional) clinic. It answers questions in a chat, in the patient's language, shows the real openings and books the visit in Postgres. Two people can ask for the same slot at the same moment: one gets it, the other is told so and gets new options.
+
+**Live demo:** https://frontdesk-agent.onrender.com
 
 Python, FastAPI, Groq tool calling, Postgres, one HTML page without a build step.
 
 ## How a message is handled
 
 ```
-browser ──> /chat ──> limits ──> emergency check ──> model picks a tool ──> code validates ──> Postgres
-                                  (no model)         find_slots                               UNIQUE(starts_at)
-                                                     book_appointment
+browser ──> /chat ──> limits ──> emergency check ──> model + live openings ──> code validates ──> Postgres
+                                  (no model)          show_times                                 UNIQUE(starts_at)
+                                                      book_appointment
 ```
 
-**The model decides, the code acts.** The model only chooses the tool and its arguments. The confirmation is written from the row that was saved, so the agent has no way to say "you're booked" through a tool call that did not book.
+**The model talks, the code owns the calendar.** The model reads the live openings and picks what to show. Every time it picks is checked against the database before it becomes a button, and the confirmation card is built from the row that was saved, never from model text.
 
 **Tool arguments are untrusted input.** The time has to exist in the clinic calendar, and the name has to be one the patient typed. Models like to fill a required field with "John Doe".
 
 **Double booking is the database's job.** A `UNIQUE` constraint and `ON CONFLICT DO NOTHING`, tested with eight simultaneous requests for one slot.
 
-**One model call per message.** That keeps answers quick and fits the free quota. A second model takes over when the first fails or hits its limit. If both fail, the patient is told so and gets the phone number.
+**One model call for most messages, two for a booking.** The second call words the outcome, which the model cannot know before the insert. Answers usually take 1 to 2 seconds.
 
-**Emergencies skip the model.** Chest pain, trouble breathing or self-harm get a fixed 911 / 988 answer, even when the quota is gone.
+**Free quotas run out, so there is a chain.** Three models, each with its own quota. An error, an empty answer or a rate limit goes to the next one; if all are at their per-minute limit, it waits a few seconds for the first to reset. If everything fails, the patient is told so and gets the phone number.
+
+**Emergencies skip the model.** Chest pain, trouble breathing or self-harm in English, Spanish or Portuguese get a fixed 911 / 988 answer, even when the quota is gone.
 
 ## Run it
 
