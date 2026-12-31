@@ -429,13 +429,13 @@ def respond(history: list[Message], ip: str) -> dict:
 # --- web --------------------------------------------------------------------
 
 async def keep_awake(url: str) -> None:
-    """Render's free tier sleeps after 15 idle minutes. Pinging 16h a day keeps the
+    """Render's free tier sleeps after 15 idle minutes. Pinging 12h a day keeps the
     demo warm in business hours and inside the 750 free hours a month."""
     async with httpx.AsyncClient(timeout=10) as client:
         while True:
             await asyncio.sleep(600)
             hour = datetime.now(timezone.utc).hour
-            if hour >= 12 or hour < 4:
+            if hour >= 12:  # 7am to 7pm in New York; the CRM shares the same 750 hours
                 try:
                     await client.get(f"{url}/health")
                 except httpx.HTTPError as exc:
